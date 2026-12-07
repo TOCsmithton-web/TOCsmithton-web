@@ -1024,6 +1024,9 @@ async function riverFlow(){
   if(box)box.style.display=bayUsesRiver()?"":"none";
   if(!bayUsesRiver()){if(section)section.style.display="none";window.riverCurrentFlow=0;updateBayBanner();return;}
   if(section)section.style.display="";
+  if(!lastRiverData||!(window.TOCDuckRiver?window.TOCDuckRiver.fresh(lastRiverData,Date.now()):Date.now()-Date.parse(lastRiverData.timestamp)<=90*60000)){
+    window.riverCurrentFlow=NaN;updateBayBanner();render();
+  }
   if(riverRequestPending)return;
   riverRequestPending=true;
   var fallback=lastRiverData;

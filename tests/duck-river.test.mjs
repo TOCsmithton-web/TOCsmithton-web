@@ -147,6 +147,18 @@ test("stale low flow remains visible but cannot mark environmental controls as p
   assert.equal(context.window.riverReadingFresh, false);
 });
 
+test("awaiting the first river fetch does not temporarily mark flow as passing", async () => {
+  const { context } = ui(null);
+  let finish;
+  context.window.riverCurrentFlow = 0;
+  context.window.TOCDuckRiver.read = () => new Promise(resolve => { finish = resolve; });
+  const request = context.riverFlow();
+  assert.equal(Number.isNaN(context.window.riverCurrentFlow), true);
+  finish(observation(new Date(Date.now() - 5 * 60000).toISOString(), 4.8));
+  await request;
+  assert.equal(context.window.riverCurrentFlow, 4.8);
+});
+
 test("fresh near-limit readings use the measured value and display the correct side of 5", async () => {
   const { context, el } = ui(observation(new Date(Date.now() - 5 * 60000).toISOString(), 4.999692307692308));
   await context.riverFlow();
