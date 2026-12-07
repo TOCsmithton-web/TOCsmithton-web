@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {stripTypeScriptTypes} from 'node:module';
 import '../nre-status.js';
+import '../duck-river-live.js';
 const now=Date.parse('2026-10-13T03:15:00Z');
 const sms={source:'forwarded_sms',reported_status:'CONDITIONAL',effective_at:'2026-10-12T19:15:00Z',received_at:'2026-10-13T00:57:21Z',message:'ShellMAP Advice: Duck Bay - Duck Bay is CONDITIONALLY OPEN (DEPURATION ONLY) as of 0615 Hrs 13/10/2026.'};
 const classification={area:'Duck Bay Harvest Area',statusLabel:'OPEN',classificationNotice:'2026/056',effectiveFrom:'1135hrs 05/10/2026',checkedAt:new Date(now-60000).toISOString(),available:true};
@@ -32,7 +33,7 @@ assert.equal(TOCNre.effectiveTime('0615hrs 13/07/2026'),Date.parse('2026-07-12T2
 // Run the actual public-card rendering with a minimal DOM; message strings must never become HTML.
 class Element{constructor(tag='div'){this.tag=tag;this.style={};this.children=[];this.textContent='';}replaceChildren(){this.children=[];}appendChild(x){this.children.push(x);}querySelector(){return this.firstStrong||(this.firstStrong=new Element('strong'));}}
 const elements={};const document={getElementById:id=>elements[id]||(elements[id]=new Element()),createElement:tag=>new Element(tag)};
-const window={supabase:{createClient:()=>({})},TOC_SUPABASE_URL:'https://local.invalid',TOC_SUPABASE_PUBLISHABLE_KEY:'local',TOCNre};
+const window={supabase:{createClient:()=>({})},TOC_SUPABASE_URL:'https://local.invalid',TOC_SUPABASE_PUBLISHABLE_KEY:'local',TOCNre,TOCDuckRiver};
 const context=vm.createContext({window,document,TOCNre,Date,Intl,console});
 const html=fs.readFileSync(new URL('../control-new.html',import.meta.url),'utf8');
 const scripts=[...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)].map(x=>x[1]);
@@ -50,6 +51,7 @@ vm.runInContext(definitions+`window.configureBanner=function(c,s,values){
  currentBay={bay_name:'Duck Bay',salinity_min:32.5,salinity_max:null,rainfall_7d_limit:40,river_flow_limit:5};
  state.salinity='33.7';state.rainThreshold=25;
  previous24Total=0;previous3Total=0;previous7Total=19.2;window.riverCurrentFlow=0.7;
+ lastRiverData={station_no:'14214',timestamp:new Date(Date.now()-60000).toISOString(),flow:0.7,history:[],threshold_events:[]};
  reopenProgress={status:'COMPLETED AND SUBMITTED TO NRE',started:true,completed:true};
  nreAutoVerification=c;nreSmsReport=s;nreSmsAvailable=true;
  if(values){
@@ -58,8 +60,18 @@ vm.runInContext(definitions+`window.configureBanner=function(c,s,values){
   if('salinity' in values)state.salinity=values.salinity;
   if('river' in values)window.riverCurrentFlow=values.river;
   if('smsAvailable' in values)nreSmsAvailable=values.smsAvailable;
+  if('riverData' in values){lastRiverData=values.riverData;window.riverCurrentFlow=values.riverData.flow;}
  }
  updateBayBanner();updateNreVerificationDisplay();
+};
+window.loadReopenRecords=async function(rows){
+ supabase.from=function(){return {
+  reset:false,select(){return this;},in(){return this;},order(){return this;},
+  eq(name,value){if(value==='RESET AFTER CLOSURE')this.reset=true;return this;},
+  limit(){return Promise.resolve({data:this.reset?[]:rows,error:null});}
+ };};
+ publicReopenCacheAt=0;
+ await renderPublicReopen();
 };})();`,context);
 const currentNow=Date.now();
 const currentSms={...openSms,effective_at:new Date(currentNow-3600000).toISOString(),received_at:new Date(currentNow-60000).toISOString()};
@@ -90,6 +102,55 @@ window.configureBanner({...currentMatched,statusLabel:'CLOSED',effectiveFrom:new
 assert.equal(elements.bayBanner.className,'bay-banner closed');
 window.configureBanner({available:false},{...currentSms,effective_at:new Date(currentNow+3600000).toISOString()});
 assert.equal(elements.bayBanner.className,'bay-banner closed');
+// A historical exceedance latches closure after the flow falls below 5. An old
+// opening SMS and the previous completed T48 record cannot reopen the area.
+const lastBreach=new Date(currentNow-45*60000).toISOString();
+const fallenRiver={station_no:'14214',timestamp:new Date(currentNow-15*60000).toISOString(),flow:4.999692307692308,
+ history:[{timestamp:lastBreach,flow:5.013},{timestamp:new Date(currentNow-30*60000).toISOString(),flow:4.999692307692308}],
+ threshold_events:[{type:'over',timestamp:new Date(currentNow-60*60000).toISOString(),flow:5.004},{type:'under',timestamp:new Date(currentNow-30*60000).toISOString(),flow:4.999692307692308}]};
+window.configureBanner(olderCondition,currentSms,{riverData:fallenRiver});
+assert.equal(elements.bayBanner.className,'bay-banner closed');
+assert.match(elements.bayBanner.innerHTML,/RIVER FLOW EXCEEDED/);
+assert.match(elements.reopeningBannerTitle.textContent,/NEW 48-HOUR CHECK/);
+assert.equal(elements.publicReopenBadge.textContent,'NEW CHECK REQUIRED');
+assert.equal(elements.publicT0Sal.textContent,'—');
+assert.equal(elements.publicNreBadge.textContent,'OPEN'); // Keep the reported NRE evidence accurate.
+window.configureBanner(olderCondition,{...currentSms,received_at:new Date(currentNow).toISOString()},{riverData:fallenRiver});
+assert.equal(elements.bayBanner.className,'bay-banner closed','fetching or receiving an older effective opening again cannot clear closure');
+const afterBreachSms={...currentSms,effective_at:new Date(currentNow-10*60000).toISOString()};
+window.configureBanner({...olderCondition,available:false},afterBreachSms,{riverData:fallenRiver});
+assert.equal(elements.bayBanner.className,'bay-banner open','a genuinely later official opening can clear the historical river closure');
+window.configureBanner(olderCondition,currentSms,{riverData:fallenRiver});
+const oldRecordTime=new Date(currentNow-3*86400000).toISOString();
+const oldRows=['T0','T24','T48'].map(stage=>({bay_name:'Duck Bay Salinity '+stage,test_date:oldRecordTime.slice(0,10),result:'33.8',notes:JSON.stringify({salinityTime:oldRecordTime}),created_at:oldRecordTime}));
+oldRows.push({bay_name:'Duck Bay Salinity Reopening Status',result:'COMPLETED AND SUBMITTED TO NRE',created_at:oldRecordTime});
+await window.loadReopenRecords(oldRows);
+assert.equal(elements.publicT0Sal.textContent,'—');
+assert.equal(elements.publicT2Sal.textContent,'—');
+assert.match(elements.publicReopenStatus.textContent,/historical/);
+assert.equal(elements.bayBanner.className,'bay-banner closed','refreshing central records cannot restore the previous completed check');
+const newT0Time=new Date(currentNow-10*60000).toISOString();
+await window.loadReopenRecords([
+ {bay_name:'Duck Bay Salinity T0',test_date:newT0Time.slice(0,10),result:'33.9',notes:JSON.stringify({salinityTime:newT0Time}),created_at:newT0Time},
+ {bay_name:'Duck Bay Salinity Reopening Status',result:'IN PROGRESS',created_at:newT0Time},
+ ...oldRows
+]);
+assert.equal(elements.publicT0Sal.textContent,'33.9');
+assert.equal(elements.publicT1Sal.textContent,'—');
+assert.equal(elements.publicReopenBadge.textContent,'IN PROGRESS');
+assert.equal(elements.bayBanner.className,'bay-banner closed');
+// Exercise the admin's actual save/submission guard without writing records.
+const adminHtml=fs.readFileSync(new URL('../admin.html',import.meta.url),'utf8');
+const guard=adminHtml.slice(adminHtml.indexOf('var adminRiverData='),adminHtml.indexOf('var reopenInputs='));
+let adminFeed=fallenRiver;
+const adminContext=vm.createContext({Date,NaN,window:{TOCDuckRiver:{...TOCDuckRiver,read:async()=>adminFeed}}});
+vm.runInContext(guard,adminContext);
+await assert.rejects(adminContext.validateReopenRiver([{label:'T0',time:oldRecordTime}]),/Previous T48 readings cannot be reused/);
+await adminContext.validateReopenRiver([{label:'T0',time:newT0Time}]);
+adminFeed={...fallenRiver,flow:5};
+await assert.rejects(adminContext.validateReopenRiver([{label:'T0',time:newT0Time}]),/at or above 5.0/);
+adminFeed={...fallenRiver,timestamp:new Date(currentNow-2*3600000).toISOString()};
+await assert.rejects(adminContext.validateReopenRiver([{label:'T0',time:newT0Time}]),/current river reading/);
 // Validate the API's public projection and failure behaviour without sending SMS.
 let handler,requested;
 const apiContext=vm.createContext({Deno:{env:{get:key=>key==='SUPABASE_URL'?'https://local.invalid':'server-only'},serve:h=>handler=h},URL,Response,AbortSignal,Date,fetch:async(url)=>{requested=new URL(url);return Response.json([sms]);}});
@@ -99,3 +160,4 @@ const response=await handler({method:'GET'});assert.equal(response.status,200);c
 assert.equal(requested.searchParams.get('source'),'eq.forwarded_sms');assert.ok(requested.searchParams.get('select').includes('message'));assert.ok(!requested.searchParams.get('select').includes('sender'));
 assert.equal((await handler({method:'POST'})).status,405);
 console.log('NRE tests passed: opening SMS controls the banner, both cards and T48 completion text; matched classification clears pending qualifier; later restrictions, exceeded/missing environmental inputs and failed SMS checks remain closed; DST, safe rendering and API privacy checks pass.');
+

@@ -107,6 +107,47 @@ test("null, string, wrong-station and future payloads cannot replace the current
   assert.equal(api.choose(bad.concat(valid), now).flow, 4);
 });
 
+test("river exceedance stays closed after falling below the limit until a later official opening", () => {
+  const api=client();
+  const data=observation("2026-12-07T19:00:00Z",4.999692307692308);
+  data.history=[{timestamp:"2026-12-07T16:30:00Z",flow:5.004},{timestamp:"2026-12-07T18:45:00Z",flow:5.013},{timestamp:data.timestamp,flow:data.flow}];
+  data.threshold_events=[{type:"over",timestamp:"2026-12-07T16:30:00Z",flow:5.004},{type:"under",timestamp:data.timestamp,flow:data.flow}];
+  const oldOpening=Date.parse("2026-12-02T01:15:00Z");
+  const result=api.closure(data,oldOpening,now);
+  assert.equal(result.blocked,true);
+  assert.equal(result.firstBreachAt,Date.parse("2026-12-07T16:30:00Z"));
+  assert.equal(result.lastBreachAt,Date.parse("2026-12-07T18:45:00Z"));
+  assert.equal(result.clearFrom,Date.parse(data.timestamp));
+  assert.equal(api.closure(data,result.lastBreachAt,now).blocked,true);
+  assert.equal(api.closure(data,Date.parse("2026-12-07T19:05:00Z"),now).blocked,false);
+});
+
+test("persisted over-limit events keep closure after telemetry history has rolled off", () => {
+  const api=client(),data=observation("2026-12-07T19:00:00Z",4);
+  data.threshold_events=[{type:"over",timestamp:"2026-12-02T05:00:00Z",flow:5.1}];
+  assert.equal(api.closure(data,Date.parse("2026-12-01T05:00:00Z"),now).blocked,true);
+  assert.equal(api.closure(null,now-1,now).blocked,true);
+});
+
+test("exactly 5 closes immediately and a later reading above 5 starts a new closure", () => {
+  const api=client(),opening=Date.parse("2026-12-07T18:50:00Z");
+  const data=observation("2026-12-07T19:00:00Z",5);
+  assert.equal(api.closure(data,opening,now).blocked,true);
+  data.flow=4.8;data.threshold_events=[{type:"over",timestamp:"2026-12-07T18:55:00Z",flow:5}];
+  assert.equal(api.closure(data,opening,now).blocked,true);
+});
+
+test("previous or backdated T48 readings cannot be reused after the closure", () => {
+  const api=client(),boundary=Date.parse("2026-12-07T18:45:00Z"),clear=Date.parse("2026-12-07T19:00:00Z");
+  const row={created_at:"2026-12-07T19:10:00Z",notes:JSON.stringify({salinityTime:"2026-12-02T01:15:00Z"})};
+  assert.equal(api.reopeningRecordCurrent(row,boundary,clear,now),false);
+  row.notes=JSON.stringify({salinityTime:"2026-12-07T18:50:00Z"});
+  assert.equal(api.reopeningRecordCurrent(row,boundary,clear,now),false);
+  row.notes=JSON.stringify({salinityTime:"2026-12-07T19:05:00Z"});
+  assert.equal(api.reopeningRecordCurrent(row,boundary,clear,now),true);
+  assert.equal(api.reopeningTimeCurrent("2026-12-08T19:05:00Z",boundary,clear,now),false);
+});
+
 test("raw feed and previous reading keep working when the live service fails", async () => {
   const timestamp = new Date(Date.now() - 20 * 60000).toISOString();
   const previous = observation(timestamp, 4.8);

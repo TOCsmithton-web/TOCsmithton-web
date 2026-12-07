@@ -10,7 +10,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="./supabase-config.js"></script>
 <script src="./smithton-rainfall-live.js?v=20261016-live1"></script>
-<script src="./duck-river-live.js?v=20261208-live1"></script>
+<script src="./duck-river-live.js?v=20261208-closure2"></script>
 <script src="./nre-status.js?v=20261016-sms3"></script>
 <script src="./environmental-alerts.js?v=20261013-push1"></script>
 <style>
@@ -390,7 +390,14 @@ function updateNreVerificationDisplay(){
  var note=document.createElement("p");note.className="hint";note.textContent="Source: forwarded ShellMAP SMS. "+(n.basis==="both"?"Now verified by text and classification • Notice "+n.noticeNumber:"Awaiting classification confirmation. All environmental controls still apply.");box.appendChild(note);
 }
 
+function duckRiverClosure(){
+ if(!bayUsesRiver()||bayName().trim().toLowerCase()!=="duck bay")return {known:true,blocked:false,lastBreachAt:0,firstBreachAt:0,clearFrom:0};
+ if(!window.TOCDuckRiver||!window.TOCDuckRiver.closure)return {known:false,blocked:true,lastBreachAt:0};
+ return window.TOCDuckRiver.closure(lastRiverData,TOCNre.effectiveTime(nreResolved.effectiveAt),Date.now(),Number(currentBay.river_flow_limit));
+}
 function completedReopenMessage(){
+ var closure=duckRiverClosure();
+ if(closure.blocked&&closure.lastBreachAt)return "River flow exceeded the limit after the earlier opening authorisation. A NEW reopening record and new NRE authorisation are required. Duck Bay remains CLOSED.";
  if(nreResolved.canHarvest)return nreResolved.basis==="sms"
    ?"T48 marked completed and submitted. NRE reopening reported by ShellMAP SMS; awaiting matching classification. All environmental controls still apply."
    :"T48 marked completed and submitted. NRE reopening verified by "+(nreResolved.basis==="both"?"text and classification":"classification")+". All environmental controls still apply.";
@@ -416,7 +423,17 @@ function updateBayBanner(){
     meatDueOk=false;
   }
   var nreOk=bayName().trim().toLowerCase()!=="duck bay" || nreVerification.verified;
-  var open=salOk&&rain3Ok&&rain7Ok&&riverOk&&meatOk&&meatDueOk&&nreOk;
+  var closure=duckRiverClosure();
+  var open=salOk&&rain3Ok&&rain7Ok&&riverOk&&meatOk&&meatDueOk&&nreOk&&!closure.blocked;
+  // Invalidate the active display immediately; keep all historical evidence in
+  // the database. The next central read selects only records after this breach.
+  if(closure.lastBreachAt>(reopenProgress.boundaryAt||0)){
+    reopenProgress={status:"RESET AFTER CLOSURE",started:false,completed:false,boundaryAt:closure.lastBreachAt};
+    ["publicT0Time","publicT0Sal","publicT1Time","publicT1Sal","publicT2Time","publicT2Sal"].forEach(function(id){if(el(id))el(id).textContent="—";});
+    if(el("publicReopenBadge"))el("publicReopenBadge").textContent="NEW CHECK REQUIRED";
+    if(el("publicReopenStatus"))el("publicReopenStatus").textContent="Previous T48 readings predate the river-flow closure. Begin a NEW T0 / T24 / T48 check once all reopening criteria are met. Harvest remains CLOSED until new NRE authorisation.";
+    publicReopenCacheAt=0;
+  }
   var b=el("bayBanner"); if(!b)return;
   if(reopenProgress.completed&&el("publicReopenStatus"))el("publicReopenStatus").textContent=completedReopenMessage();
    var amber=el("reopeningBanner"),heading=el("reopeningBannerTitle"),detail=el("reopeningBannerDetail"),note=el("reopeningControlNote");
@@ -428,10 +445,15 @@ function updateBayBanner(){
      if(!amber.hidden){
        heading.textContent=!environmentReady?"CLOSED — REOPENING CRITERIA NOT YET MET":reopenProgress.completed?"T48 SUBMITTED — AWAITING NRE REOPENING":reopenProgress.started?"T48 IN PROGRESS — HARVESTING PROHIBITED":nreResolved.status==="UNVERIFIED"?"REOPENING READINESS — NRE STATUS UNVERIFIED":"ENVIRONMENTAL CONTROLS MET — T48 CAN COMMENCE";
        detail.textContent=!environmentReady?"Review failed or missing environmental inputs before progressing reopening.":reopenProgress.completed?"T48 completion is not harvest permission; obtain NRE authorisation.":reopenProgress.started?"Continue new T0, T24 and T48 checks. Do not harvest until the official classification permits it.":"Duck Bay remains CLOSED. Review management plan reopening requirements and begin the new 48-hour salinity record as applicable.";
+       if(closure.blocked&&closure.lastBreachAt){
+         heading.textContent=environmentReady?(reopenProgress.completed?"T48 SUBMITTED — AWAITING NEW NRE REOPENING":reopenProgress.started?"NEW T48 IN PROGRESS — HARVESTING PROHIBITED":"CLOSED — NEW 48-HOUR CHECK REQUIRED"):"CLOSED — RIVER-FLOW CLOSURE";
+         detail.textContent="River flow first reached or exceeded the limit at "+new Date(closure.firstBreachAt).toLocaleString("en-AU",{timeZone:"Australia/Hobart"})+" (Tasmania time). Falling below the limit does not reopen Duck Bay. The earlier opening report and previous T48 record cannot be reused.";
+       }
      }
    }
   b.className="bay-banner "+(open?"open":"closed");
   var sourceNote=open&&duck&&nreResolved.basis==="sms"?"<div style=\"font-size:.65em;margin-top:4px;font-weight:700\">SHELLMAP SMS — AWAITING MATCHING CLASSIFICATION</div>":"";
+  if(!open&&duck&&closure.blocked&&closure.lastBreachAt)sourceNote="<div style=\"font-size:.65em;margin-top:4px;font-weight:700\">RIVER FLOW EXCEEDED — NEW REOPENING REQUIRED</div>";
   b.innerHTML=bayName().toUpperCase()+" "+(open?"OPEN":"CLOSED")+sourceNote+"<a href=\"https://nre.tas.gov.au/aquaculture/shellmap/growing-and-harvest-areas\" target=\"_blank\" rel=\"noopener\" style=\"display:block;color:#fff;text-decoration:underline;font-size:.72em;margin-top:4px;font-weight:700\">CHECK NRE CLASSIFICATION BEFORE HARVESTING</a>";
   if(window.bayFlashTimer){clearInterval(window.bayFlashTimer);window.bayFlashTimer=null;}
   b.style.backgroundColor=open?"#16823b":"#c62828";
@@ -469,10 +491,14 @@ async function renderPublicReopen(){
         resetAt=new Date(reset.created_at).getTime()||0;
       }
     }
+    var closure=duckRiverClosure();
+    resetAt=Math.max(resetAt,closure.lastBreachAt||0);
     var statusRow=latest["Duck Bay Salinity Reopening Status"];
+    if(statusRow&&resetAt&&Date.parse(statusRow.created_at)<=resetAt)statusRow=null;
     function activeRow(name){
       var x=latest[name];
       if(x&&resetAt&&new Date(x.created_at).getTime()<=resetAt)return null;
+      if(x&&resetAt&&window.TOCDuckRiver&&!window.TOCDuckRiver.reopeningRecordCurrent(x,resetAt,closure.clearFrom))return null;
       return x||null;
     }
     function show(id,value,isSalinity){
@@ -499,13 +525,13 @@ async function renderPublicReopen(){
     show("publicT1Time",rowTime(t24),false); show("publicT1Sal",t24?t24.result:"",true);
     show("publicT2Time",rowTime(t48),false); show("publicT2Sal",t48?t48.result:"",true);
 
-    var status=String(statusRow&&statusRow.result||"IN PROGRESS").toUpperCase();
-    var completed=status==="COMPLETED AND SUBMITTED TO NRE";
-    var started=!!(t0||t24||t48||(statusRow&&status!=="RESET AFTER CLOSURE"));
-     reopenProgress={status:status,started:started,completed:completed};
+    var status=String(statusRow&&statusRow.result||(resetAt&&!t0&&!t24&&!t48?"RESET AFTER CLOSURE":"IN PROGRESS")).toUpperCase();
+    var completed=status==="COMPLETED AND SUBMITTED TO NRE"&&!!t0&&!!t24&&!!t48;
+    var started=!!(t0||t24||t48);
+     reopenProgress={status:status,started:started,completed:completed,boundaryAt:resetAt};
     var ready=isFinite(previous24Total)&&previous24Total<Number(state.rainThreshold||25)&&isFinite(previous7Total)&&previous7Total<bayRainLimit()&&isFinite(previous3Total)&&previous3Total<DUCK_RAIN3_LIMIT&&(state.salinity!==""&&isFinite(Number(state.salinity))&&Number(state.salinity)>=32.5)&&(!bayUsesRiver()||(isFinite(Number(window.riverCurrentFlow))&&Number(window.riverCurrentFlow)<Number(currentBay.river_flow_limit)));
     if(status==="RESET AFTER CLOSURE"){
-      badge.textContent="WAITING";badge.style.background="#f4f7f8";badge.style.color="#52636d";
+      badge.textContent=ready?"READY FOR NEW CHECK":"NEW CHECK REQUIRED";badge.style.background="#fff0df";badge.style.color="#8b5600";
       statusEl.textContent="Previous T48 readings are historical and cannot be reused. A new check may begin once all applicable reopening requirements are met. Harvest remains CLOSED until NRE authorises it.";
     }else if(completed){
       badge.textContent="COMPLETED";badge.style.background="#bff3cc";badge.style.color="#176b3b";
@@ -1010,7 +1036,8 @@ function renderRiverThresholdEvents(events){
   function formatEvent(x){
     if(!x)return "No crossing recorded.";
     var d=new Date(x.timestamp);
-    var flow=isFinite(Number(x.flow))?Number(x.flow).toFixed(3)+" m³/s":"—";
+    var value=Number(x.flow);
+    var flow=isFinite(value)?(value<5&&Number(value.toFixed(3))>=5?value.toFixed(5):value.toFixed(3))+" m³/s":"—";
     return d.toLocaleDateString("en-AU",{weekday:"short",day:"2-digit",month:"2-digit",year:"numeric",timeZone:"Australia/Hobart"})+
       " at "+d.toLocaleTimeString("en-AU",{hour:"2-digit",minute:"2-digit",second:"2-digit",timeZone:"Australia/Hobart"})+
       " • portal reading "+flow;

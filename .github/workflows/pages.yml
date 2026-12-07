@@ -29,6 +29,8 @@ jobs:
         uses: actions/checkout@v6
       - name: Validate Duck River live refresh
         run: node --test tests/duck-river.test.mjs
+      - name: Validate harvest closure and reopening
+        run: node tests/nre-status.mjs
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Create Supabase browser config

@@ -9,6 +9,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="./supabase-config.js"></script>
 <script src="./nre-status.js?v=20261016-sms3"></script>
+<script src="./duck-river-live.js?v=20261208-closure2"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
 <style>
 body{background:#eef4f7}.admin-wrap{max-width:760px;margin:0 auto;padding:18px}
@@ -253,6 +254,23 @@ var reopenDraftDirty=false;
 var reopenSaving=false;
 var reopenLoadGeneration=0;
 var reopenBaseline={};
+var adminRiverData=null,adminRiverCheckedAt=0;
+async function adminRiverClosure(force){
+  if(!window.TOCDuckRiver)throw Error("River verification could not be loaded");
+  if(force||!adminRiverData||Date.now()-adminRiverCheckedAt>60000){
+    adminRiverData=await window.TOCDuckRiver.read(adminRiverData);
+    adminRiverCheckedAt=Date.now();
+  }
+  return window.TOCDuckRiver.closure(adminRiverData,NaN,Date.now(),5);
+}
+async function validateReopenRiver(checks){
+  var closure=await adminRiverClosure(true);
+  if(!window.TOCDuckRiver.fresh(adminRiverData,Date.now()))throw Error("A current river reading is required before recording reopening progress");
+  if(adminRiverData.flow>=5)throw Error("River flow is at or above 5.0 m³/s. Duck Bay remains CLOSED; wait until all environmental criteria are satisfied");
+  checks.forEach(function(check){
+    if(!window.TOCDuckRiver.reopeningTimeCurrent(check.time,closure.lastBreachAt,closure.clearFrom))throw Error(check.label+" must be a new reading after the river-flow closure and return below the limit. Previous T48 readings cannot be reused");
+  });
+}
 var reopenInputs=[
   "reopenT0Time","reopenT0Sal","reopenT0LowTide",
   "reopenT24Time","reopenT24Sal","reopenT24LowTide",
@@ -282,7 +300,8 @@ async function loadReopenAdmin(force){
     // The most recent closure reset must remain the boundary even after IN PROGRESS is saved.
     var responses=await Promise.all([
       supabase.from("meat_test_results").select("id,bay_name,test_date,result,notes,created_at").in("bay_name",names).order("created_at",{ascending:false}).limit(150),
-      supabase.from("meat_test_results").select("notes,created_at").eq("bay_name",REOPEN_STATUS).eq("result","RESET AFTER CLOSURE").order("created_at",{ascending:false}).limit(1)
+      supabase.from("meat_test_results").select("notes,created_at").eq("bay_name",REOPEN_STATUS).eq("result","RESET AFTER CLOSURE").order("created_at",{ascending:false}).limit(1),
+      adminRiverClosure(false)
     ]);
     if(responses[0].error)throw responses[0].error;
     if(responses[1].error)throw responses[1].error;
@@ -296,10 +315,13 @@ async function loadReopenAdmin(force){
         resetAt=Date.parse(meta.resetAt||reset.created_at)||Date.parse(reset.created_at)||0;
       }catch(e){resetAt=Date.parse(reset.created_at)||0;}
     }
+    var riverClosure=responses[2];
+    resetAt=Math.max(resetAt,riverClosure.lastBreachAt||0);
     var baseline={};
     reopenStages.forEach(function(stage){
       var x=latest[stage.name];
       if(x&&resetAt&&Date.parse(x.created_at)<=resetAt)x=null;
+      if(x&&resetAt&&!window.TOCDuckRiver.reopeningRecordCurrent(x,resetAt,riverClosure.clearFrom))x=null;
       var meta={};
       try{meta=x&&x.notes?JSON.parse(x.notes):{};}catch(e){}
       var values={
@@ -314,8 +336,10 @@ async function loadReopenAdmin(force){
     });
     reopenBaseline=baseline;
     var current=latest[REOPEN_STATUS];
-    var status=current?String(current.result||"").toUpperCase():"NOT STARTED";
-    var completed=status==="COMPLETED AND SUBMITTED TO NRE";
+    if(current&&resetAt&&Date.parse(current.created_at)<=resetAt)current=null;
+    var hasCurrentReading=reopenStages.some(function(stage){return !!baseline[stage.label].time;});
+    var status=current?String(current.result||"").toUpperCase():resetAt&&!hasCurrentReading?"RESET AFTER CLOSURE":"NOT STARTED";
+    var completed=status==="COMPLETED AND SUBMITTED TO NRE"&&reopenStages.every(function(stage){return !!baseline[stage.label].time;});
     var isReset=status==="RESET AFTER CLOSURE";
     $("reopenRecordStatus").textContent=completed?
       "STATUS: COMPLETED AND MARKED SUBMITTED TO NRE — official reopening still required.":
@@ -461,6 +485,7 @@ async function saveReopenChecks(){
         return;
       }
     }
+    await validateReopenRiver(entered);
     // Only archive changed stages. All previous entries remain as immutable history.
     var changed=entered.filter(function(x){
       var old=reopenBaseline[x.label]||{time:"",sal:"",lowTide:""};
@@ -515,6 +540,12 @@ async function completeReopen(){
   var min=Number($("salinityMin").value||32.5);
   var sals=[Number($("reopenT0Sal").value),Number($("reopenT24Sal").value),Number($("reopenT48Sal").value)];
   if(sals.some(function(v){return !isFinite(v)||v<min;})){msg("reopenSaveMsg","Cannot submit — all three salinity readings must be at or above "+min.toFixed(1)+" ppt.",false);return;}
+  try{
+    var checks=readReopenForm();
+    await validateReopenRiver(checks);
+    var times=checks.map(function(check){return Date.parse(check.time);});
+    if(!(times[0]<times[1]&&times[1]<times[2]&&times[2]-times[0]>=48*3600000))throw Error("T0, T24 and T48 must be in order and cover at least 48 hours");
+  }catch(e){msg("reopenSaveMsg","SUBMISSION BLOCKED: "+e.message,false);return;}
   var r=await supabase.from("meat_test_results").insert({bay_name:REOPEN_STATUS,test_date:new Date().toISOString().slice(0,10),result:"COMPLETED AND SUBMITTED TO NRE",notes:"Completed/submitted "+new Date().toISOString(),entered_by:session.user.id});
   if(r.error){msg("reopenSaveMsg","SUBMISSION BLOCKED: "+r.error.message,false);return;}
   var pdfOk=buildReopenPDF();
@@ -797,3 +828,4 @@ supabase.auth.onAuthStateChange(function(event,session){showSession(session);});
 </script>
 </body>
 </html>
+

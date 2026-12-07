@@ -10,6 +10,53 @@
   function fresh(data, now) {
     return valid(data, now) && now - Date.parse(data.timestamp) <= 90 * 60000;
   }
+  function closure(data, openedAt, now, limit) {
+    now = now === undefined ? Date.now() : now;
+    limit = limit === undefined ? 5 : limit;
+    var result = { known: valid(data, now), blocked: true, firstBreachAt: 0, lastBreachAt: 0, clearFrom: 0, flow: null };
+    if (!result.known) return result;
+    var breaches = [], clear = [];
+    function point(timestamp, flow) {
+      var at = Date.parse(timestamp);
+      if (!Number.isFinite(at) || at > now || typeof flow !== "number" || !Number.isFinite(flow)) return;
+      (flow >= limit ? breaches : clear).push({ at: at, flow: flow });
+    }
+    (data.history || []).forEach(function (reading) { point(reading.timestamp, reading.flow); });
+    point(data.timestamp, data.flow);
+    (data.threshold_events || []).forEach(function (event) {
+      var at = Date.parse(event.timestamp);
+      if (!Number.isFinite(at) || at > now) return;
+      if (event.type === "over") breaches.push({ at: at, flow: event.flow });
+      if (event.type === "under") clear.push({ at: at, flow: event.flow });
+    });
+    breaches.sort(function (a, b) { return a.at - b.at; });
+    if (breaches.length) {
+      var latest = breaches[breaches.length - 1];
+      result.lastBreachAt = latest.at; result.flow = latest.flow;
+      var opening = typeof openedAt === "number" ? openedAt : Date.parse(openedAt);
+      var sinceOpening = breaches.filter(function (reading) { return !Number.isFinite(opening) || reading.at >= opening; });
+      result.firstBreachAt = (sinceOpening[0] || breaches[0]).at;
+      clear.sort(function (a, b) { return a.at - b.at; });
+      var recovered = clear.find(function (reading) { return reading.at > latest.at; });
+      result.clearFrom = recovered ? recovered.at : 0;
+      // A falling flow and a recently fetched OLD opening SMS cannot reopen a
+      // closure. Only an official opening effective AFTER the breach clears it.
+      result.blocked = data.flow >= limit || !Number.isFinite(opening) || opening <= latest.at;
+    } else result.blocked = data.flow >= limit;
+    return result;
+  }
+  function reopeningTimeCurrent(value, boundary, clearFrom, now) {
+    var at = Date.parse(value);
+    now = now === undefined ? Date.now() : now;
+    return Number.isFinite(at) && at <= now && (!boundary || at > boundary) && (!clearFrom || at >= clearFrom);
+  }
+  function reopeningRecordCurrent(row, boundary, clearFrom, now) {
+    if (!row) return false;
+    if (!boundary) return true;
+    var meta = {};
+    try { meta = JSON.parse(row.notes || "{}"); } catch (e) {}
+    return Date.parse(row.created_at) > boundary && reopeningTimeCurrent(meta.salinityTime || row.test_date, boundary, clearFrom, now);
+  }
   function choose(readings, now) {
     var candidates = readings.filter(function (data) { return valid(data, now); });
     candidates.sort(function (a, b) { return Date.parse(b.timestamp) - Date.parse(a.timestamp) || (Date.parse(b.updated) || 0) - (Date.parse(a.updated) || 0); });
@@ -42,5 +89,5 @@
     if (!selected) throw new Error("No verified NRE river reading is available");
     return selected;
   }
-  root.TOCDuckRiver = { read: read, choose: choose, fresh: fresh };
+  root.TOCDuckRiver = { read: read, choose: choose, fresh: fresh, closure: closure, reopeningTimeCurrent: reopeningTimeCurrent, reopeningRecordCurrent: reopeningRecordCurrent };
 })(typeof window === "undefined" ? globalThis : window);
