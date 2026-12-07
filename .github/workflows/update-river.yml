@@ -45,6 +45,12 @@ jobs:
           git add river.json river-data.js
           git diff --cached --quiet && exit 0
           git commit -m "Update Duck River flow data"
-          git pull --rebase origin main
-          git push
+          # Weather and Pittwater jobs can publish during this update.
+          # Rebase and retry a rejected push without replacing their commits.
+          for attempt in 1 2 3 4; do
+            git pull --rebase origin main
+            if git push; then exit 0; fi
+          done
+          echo "River data could not be published after concurrent updates" >&2
+          exit 1
 
