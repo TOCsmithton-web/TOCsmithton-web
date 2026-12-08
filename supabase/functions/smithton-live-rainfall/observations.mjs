@@ -54,13 +54,35 @@ export function parseDailyCsv(text, through) {
   const dateCol = rows[header].indexOf("Date"), rainCol = rows[header].indexOf("Rainfall (mm)");
   const daily = {};
   for (const values of rows.slice(header + 1)) {
-    const date = values[dateCol], rain = rainfall(values[rainCol]);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(date || "") && date <= through && Number.isFinite(rain)) daily[date] = rain;
+    const match = String(values[dateCol] || "").trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    const rain = rainfall(values[rainCol]);
+    if (!match || !Number.isFinite(rain)) continue;
+    // BOM also publishes unpadded dates, for example 2026-12-8.
+    const date = match[1] + "-" + match[2].padStart(2, "0") + "-" + match[3].padStart(2, "0");
+    const stamp = Date.parse(date + "T12:00:00Z");
+    if (Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 10) === date && date <= through) daily[date] = rain;
   }
   return daily;
 }
-export async function completedDaily(anchor, knownThrough, fetcher = fetch) {
+export function completedObservationDaily(payload, through, now = Date.now()) {
+  const daily = {};
+  for (const row of payload?.observations?.data || []) {
+    const at = observationTime(row.aifstime_utc), rain = rainfall(row.rain_trace);
+    if (Number(row.wmo) !== 94953 || !Number.isFinite(at) || at > now || !Number.isFinite(rain)) continue;
+    const p = parts(at), date = p.year + "-" + p.month + "-" + p.day;
+    // Only the observation AT 9am completes the preceding rainfall day.
+    if (p.hour === "09" && p.minute === "00" && p.second === "00" && date <= through && daily[date] === undefined) daily[date] = rain;
+  }
+  return daily;
+}
+export async function completedDaily(anchor, knownThrough, fetcher = fetch, observedDaily = {}) {
   if (knownThrough === anchor) return { daily: {}, daily_errors: [] };
+  const recent = /^\d{4}-\d{2}-\d{2}$/.test(knownThrough || "") && knownThrough >= shiftDay(anchor, -6) && knownThrough < anchor;
+  if (recent) {
+    const missing = [];
+    for (let day = shiftDay(knownThrough, 1); day <= anchor; day = shiftDay(day, 1)) missing.push(day);
+    if (missing.every(day => Number.isFinite(observedDaily[day]))) return { daily: Object.fromEntries(missing.map(day => [day, observedDaily[day]])), daily_errors: [] };
+  }
   const months = [...new Set([anchor.slice(0, 7), shiftDay(anchor, -5).slice(0, 7)])];
   const results = await Promise.allSettled(months.map(async month => {
     const compact = month.replace("-", "");
@@ -71,7 +93,7 @@ export async function completedDaily(anchor, knownThrough, fetcher = fetch) {
     if (!Object.keys(daily).length) throw new Error("BOM daily rainfall has no numeric records");
     return daily;
   }));
-  const daily = {}, daily_errors = [];
+  const daily = { ...observedDaily }, daily_errors = [];
   for (const result of results) {
     if (result.status === "fulfilled") Object.assign(daily, result.value);
     else daily_errors.push(result.reason?.message || "BOM daily rainfall unavailable");
@@ -101,3 +123,4 @@ export function liveObservation(payload, now = Date.now()) {
     source_url: BOM_URL
   };
 }
+

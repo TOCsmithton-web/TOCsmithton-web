@@ -1,4 +1,4 @@
-import { BOM_URL, liveObservation, completedDaily } from "./observations.mjs";
+import { BOM_URL, liveObservation, completedDaily, completedObservationDaily } from "./observations.mjs";
 
 const headers = {
   "Content-Type": "application/json",
@@ -18,8 +18,10 @@ Deno.serve(async (req: Request) => {
       signal: AbortSignal.timeout(12000)
     });
     if (!response.ok) throw new Error("BOM observation service returned " + response.status);
-    const live = liveObservation(await response.json());
-    const completed = await completedDaily(live.period_start.slice(0, 10), new URL(req.url).searchParams.get("completed_through"));
+    const observations = await response.json();
+    const live = liveObservation(observations);
+    const anchor = live.period_start.slice(0, 10);
+    const completed = await completedDaily(anchor, new URL(req.url).searchParams.get("completed_through"), fetch, completedObservationDaily(observations, anchor));
     return new Response(JSON.stringify({
       station: "091292", source: "BOM Smithton Aerodrome",
       updated: new Date().toISOString(), live, ...completed
@@ -30,3 +32,4 @@ Deno.serve(async (req: Request) => {
     return new Response(JSON.stringify({ error: message }), { status: 503, headers });
   }
 });
+

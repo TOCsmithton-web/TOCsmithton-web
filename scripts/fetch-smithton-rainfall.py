@@ -34,6 +34,8 @@ def add_live_observations(data, payload, now):
     rows = []
     for row in raw:
         try:
+            if int(row.get('wmo', 0)) != 94953:
+                continue
             stamp = datetime.strptime(str(row['aifstime_utc']), '%Y%m%d%H%M%S').replace(
                 tzinfo=timezone.utc).astimezone(zone)
             value = float(row['rain_trace'])
@@ -57,17 +59,15 @@ def add_live_observations(data, payload, now):
     if now > end + timedelta(minutes=30):
         raise RuntimeError('Awaiting a new post-9am observation from BOM')
 
-    # Recover delayed daily CSV reports from the last valid observation BEFORE
-    # each 9am boundary. The BOM rain_trace at exactly 09:00 may already have
-    # reset to zero, so it must not be used for the preceding reporting day.
+    # Only the measured 09:00 reading completes the reporting day.
+    # An earlier, partial observation cannot stand in for a full 24-hour total.
     for offset in range(4):
         cutoff = now.replace(hour=9, minute=0, second=0, microsecond=0) - timedelta(days=offset)
         if cutoff > now:
             continue
-        preceding = [(stamp, value) for stamp, value in rows
-                     if cutoff-timedelta(minutes=90) <= stamp < cutoff]
-        if preceding:
-            _, amount = max(preceding, key=lambda item: item[0])
+        completed = [(stamp, value) for stamp, value in rows if stamp == cutoff]
+        if completed:
+            _, amount = completed[0]
             data['daily'].setdefault(cutoff.date().isoformat(), amount)
 
     data['live'] = {
@@ -146,3 +146,4 @@ def main(product='IDCJDW7047', station='091292', name='Smithton Aerodrome',
 if __name__ == '__main__':
     import sys
     main(*sys.argv[1:])
+

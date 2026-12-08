@@ -17,6 +17,18 @@
       return Number.isFinite(stamp) && (i === 0 || (stamp - Date.parse(all[i - 1]) >= 23 * 3600000 && stamp - Date.parse(all[i - 1]) <= 25 * 3600000));
     });
   }
+  function mergeHistory(saved, incoming) {
+    if (!saved || saved.station !== "091292") return incoming;
+    if (!incoming || incoming.station !== "091292") return saved;
+    var newest = (incoming.latest_date || "") >= (saved.latest_date || "") ? incoming : saved;
+    var older = newest === incoming ? saved : incoming;
+    var daily = {};
+    [older.daily || {}, newest.daily || {}].forEach(function(records){
+      Object.keys(records).forEach(function(day){var value=records[day];if(/^\d{4}-\d{2}-\d{2}$/.test(day)&&typeof value==="number"&&Number.isFinite(value)&&value>=0)daily[day]=value;});
+    });
+    var live = [saved.live, incoming.live].filter(function (reading) { return reading && Number.isFinite(Date.parse(reading.observed_at)); }).sort(function (a, b) { return Date.parse(b.observed_at) - Date.parse(a.observed_at); })[0];
+    return Object.assign({}, older, newest, { daily: daily, live: live });
+  }
   async function refreshLive(baseline) {
     var known = baseline.latest_date;
     var complete = /^\d{4}-\d{2}-\d{2}$/.test(known || "") && Array.from({ length: 6 }, function (_, i) {
@@ -53,5 +65,5 @@
       clearTimeout(timer);
     }
   }
-  root.TOCSmithtonRainfall = { refreshLive: refreshLive };
+  root.TOCSmithtonRainfall = { refreshLive: refreshLive, mergeHistory: mergeHistory };
 })(typeof window === "undefined" ? globalThis : window);

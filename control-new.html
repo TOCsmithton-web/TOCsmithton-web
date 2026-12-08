@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="styles.css">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="./supabase-config.js"></script>
-<script src="./smithton-rainfall-live.js?v=20261016-live1"></script>
+<script src="./smithton-rainfall-live.js?v=20261208-live3"></script>
 <script src="./duck-river-live.js?v=20261208-closure2"></script>
 <script src="./nre-status.js?v=20261016-sms3"></script>
 <script src="./environmental-alerts.js?v=20261013-push1"></script>
@@ -61,6 +61,7 @@
     <div id="currentRiverFlowMetric"><span>Current flow</span><strong id="riverFlow">—</strong><small>m³/s</small></div>
   </div>
   <p id="lastUpdated" class="muted">No readings entered yet.</p>
+  <p id="rainfallReadingStatus" class="hint" role="status">Checking latest BOM rainfall…</p>
   <div id="saveStatus" aria-live="polite"></div>
 </article></section>
 
@@ -95,7 +96,7 @@
 </div>
 </section>
 
-<section class="card"><div class="card-head"><div><h2>Smithton rainfall — live total + 7-day outlook</h2><p class="muted">Live total: 6 completed BOM rainfall days + observed rain in the current 9am-to-9am period. Forecast cards end at 9am on the date shown and add only the remaining forecast rainfall. Latest available readings stay visible until new data arrives. Updates are checked every 5 minutes.</p></div><button id="refreshWeather" class="button secondary" type="button">Refresh</button></div>
+<section class="card"><div class="card-head"><div><h2>Smithton rainfall — live total + 7-day outlook</h2><p class="muted">Live total: 6 completed BOM rainfall days + observed rain in the current 9am-to-9am period. Forecast cards end at 9am on the date shown and add only the remaining forecast rainfall. Latest available readings stay visible until new data arrives. Updates are checked every minute.</p></div><button id="refreshWeather" class="button secondary" type="button">Refresh</button></div>
 <div id="forecast" class="forecast"><div class="loading">Loading forecast…</div></div>
 </section>
 
@@ -642,10 +643,38 @@ function render(){
   }
   el("rainThreshold").value=state.rainThreshold||"";
   el("rain3Threshold").value=bayName()==="Duck Bay"?DUCK_RAIN3_LIMIT:"";
+  renderRainfallMetrics();
   updateBayBanner();
   renderPublicReopen();
 }
 
+function renderRainfallMetrics(){
+  var saved=el("forecast").rainfallValues||{};
+  function known(value){return typeof value==="number"&&isFinite(value);}
+  var current=known(previous24Total)&&known(previous3Total)&&known(previous7Total);
+  var one=known(previous24Total)?previous24Total:saved.one;
+  var three=known(previous3Total)?previous3Total:saved.three;
+  var seven=known(previous7Total)?previous7Total:saved.seven;
+  el("rain24Value").textContent=known(one)?one.toFixed(1):"Awaiting data";
+  el("rain3Value").textContent=bayName()==="Duck Bay"?(known(three)?three.toFixed(1):"Awaiting data"):"N/A";
+  el("rainValue").textContent=known(seven)?seven.toFixed(1):"Awaiting data";
+  el("rain24Label").textContent=current?"Previous 24h rainfall":"Latest 24h rainfall";
+  el("rain3Label").textContent=bayName()==="Duck Bay"?(current?"Live 3-day rainfall":"Latest 3-day rainfall"):"3-day rainfall (not required)";
+  el("rain7Label").textContent=current?"Live 7-day rainfall":"Latest 7-day rainfall";
+  var at=saved.observedAt&&Date.parse(saved.observedAt),status=el("rainfallReadingStatus");
+  if(status)status.textContent=isFinite(at)?(current?"BOM rainfall observed ":"Latest available rainfall from ")+new Date(at).toLocaleString("en-AU",{timeZone:"Australia/Hobart"})+" (Tasmania time) • Checked every minute":saved.reportingDate?"Latest completed rainfall to 9am "+saved.reportingDate+" (Tasmania time) • Checking for new readings every minute":"Checking latest BOM rainfall…";
+  if(!current){
+    var boxes=document.querySelectorAll(".status-grid .metric-row > div");
+    var combined=(known(three)&&three>=DUCK_RAIN3_LIMIT)||(known(seven)&&seven>=bayRainLimit());
+    [one,three,seven].forEach(function(value,index){
+      var box=boxes[index+1];if(!box)return;
+      var exceeded=index===0?(known(value)&&value>=Number(state.rainThreshold||25)):combined;
+      box.className=exceeded?"env-box bad":"env-box neutral";
+      box.style.background=exceeded?"#ffd0d0":"#fff0cf";
+      box.style.border="2px solid "+(exceeded?"#c62828":"#d99511");
+    });
+  }
+}
 function isoDate(d){return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
 async function weather(){
   var box=el("forecast");
@@ -679,12 +708,14 @@ async function weather(){
     return null;
   }
   var initialRainfall=savedWeather.rainfall;
+  var initialForecast=null;
+  try{initialForecast=normalizeForecast(savedWeather.forecast);}catch(ignore){}
   // Paint saved readings and the full outlook before starting network requests.
   if(!box.rainfallRendered&&initialRainfall&&!rainfallProblem(initialRainfall,false)){
-    try{paintRainfall(initialRainfall,"Waiting for updated readings",normalizeForecast(savedWeather.forecast));}catch(ignore){}
+    try{paintRainfall(initialRainfall,rainfallProblem(initialRainfall,true),initialForecast);}catch(ignore){}
   }
   if(!box.rainfallRendered&&savedWeather.history){
-    try{paintAvailable(savedWeather.history,normalizeForecast(savedWeather.forecast));}catch(ignore){}
+    try{paintAvailable(savedWeather.history,initialForecast);}catch(ignore){}
   }
   if(!box.innerHTML)box.innerHTML="<div class='loading'>Loading latest Smithton rainfall…</div>";
   var url="https://api.open-meteo.com/v1/forecast?latitude=-40.84&longitude=145.12&hourly=precipitation&daily=precipitation_sum,temperature_2m_max,temperature_2m_min&past_days=2&forecast_days=8&timeformat=unixtime&timezone=Australia%2FHobart";
@@ -739,12 +770,13 @@ async function weather(){
     var sixRecorded=recordedTotal(6);
     var displayed7Total=sixRecorded+live.rain_since_9am;
     var displayed3Total=recordedTotal(2)+live.rain_since_9am;
-    if(!pendingReason){previous7Total=displayed7Total;previous3Total=displayed3Total;previous24Total=recordedTotal(1);}
+    box.rainfallValues={one:recordedTotal(1),three:displayed3Total,seven:displayed7Total,observedAt:live.observed_at};
+    previous7Total=pendingReason?NaN:displayed7Total;previous3Total=pendingReason?NaN:displayed3Total;previous24Total=pendingReason?NaN:recordedTotal(1);
     function mm(v){return isFinite(v)?v.toFixed(1)+" mm":"Unavailable";}
 
-    if(!pendingReason){save();render();checkAlerts();}
+    render();if(!pendingReason){save();checkAlerts();}
     box.rainfallRendered=true;
-    box.innerHTML=(pendingReason?"<div class='notice' style='background:#fff0df;border:1px solid #c47e14;padding:12px'><strong>Latest available weather — waiting for update</strong><p style='margin:6px 0 0'>Showing the last complete rainfall reading from "+stamp(observedAt)+". Rechecked every 5 minutes. Current reopening readiness awaits updated readings.</p></div>":"")+
+    box.innerHTML=(pendingReason?"<div class='notice' style='background:#fff0df;border:1px solid #c47e14;padding:12px'><strong>Latest available weather — waiting for update</strong><p style='margin:6px 0 0'>Showing the last complete rainfall reading from "+stamp(observedAt)+". Rechecked every minute. Current reopening readiness awaits updated readings.</p></div>":"")+
       "<div class='day observed-summary'><div class='date'>"+(pendingReason?"Latest available 7-day rainfall":"Live 7-day rainfall")+"</div><div class='range'>6 completed days + current period to 9am</div><div class='rain'>"+mm(displayed7Total)+"</div><div class='range'>"+mm(sixRecorded)+" recorded + "+mm(live.rain_since_9am)+" observed since 9am "+latest+"</div><div class='range'>BOM observation: "+new Date(observedAt).toLocaleString("en-AU",{timeZone:"Australia/Hobart"})+"</div><div class='range'>"+(pendingReason?"Latest available 3-day total: ":"Live 3-day total: ")+mm(displayed3Total)+"</div></div>";
     try{
       if(!data || !data.hourly || !data.daily)throw new Error("Forecast unavailable");
@@ -827,7 +859,7 @@ async function weather(){
     var bold=document.createElement("strong");bold.textContent="Latest available weather — waiting for update";
     alert.appendChild(bold);
     var explanation=document.createElement("p");explanation.style.margin="8px 0";
-    explanation.textContent="Keeping the latest available rainfall and forecast below until updated readings arrive. Rechecked every 5 minutes. Current reopening readiness awaits complete readings. Duck Bay remains subject to its 40 mm / 7-day and 25 mm / 3-day limits.";
+    explanation.textContent="Keeping the latest available rainfall and forecast below until updated readings arrive. Rechecked every minute. Current reopening readiness awaits complete readings. Duck Bay remains subject to its 40 mm / 7-day and 25 mm / 3-day limits.";
     if(typeof bom!=="undefined"&&bom&&bom.live&&validRain(bom.live.rain_since_9am)&&isFinite(Date.parse(bom.live.observed_at))){
       explanation.textContent+=" Latest BOM observation: "+bom.live.rain_since_9am.toFixed(1)+" mm since 9am, observed "+stamp(bom.live.observed_at)+".";
     }
@@ -846,6 +878,8 @@ async function weather(){
         }
         return total;
       }
+      if(!box.rainfallValues)box.rainfallValues={one:historicalTotal(1),three:historicalTotal(3),seven:historicalTotal(7),reportingDate:bom.latest_date};
+      render();
       var historic=document.createElement("div");historic.className="notice";historic.style.cssText="width:100%;background:#eef4f7;border:1px solid #a7bac4;margin-bottom:12px;padding:12px";
       var historicHeading=document.createElement("strong");historicHeading.textContent="Latest completed BOM rainfall — to 9am "+bom.latest_date;
       var historicText=document.createElement("p");historicText.className="hint";historicText.style.margin="7px 0 0";
@@ -891,16 +925,21 @@ async function weather(){
     var bom=savedWeather.history||{station:"091292",daily:{}};
     try{
       var bomResponse=await fetch("./smithton-rainfall.json?ts="+Date.now(),{cache:"no-store"});
-      if(bomResponse.ok){bom=await bomResponse.json();historyFromCache=false;}
+      if(bomResponse.ok){var incomingHistory=await bomResponse.json();bom=window.TOCSmithtonRainfall?window.TOCSmithtonRainfall.mergeHistory(bom,incomingHistory):incomingHistory;historyFromCache=false;}
     }catch(error){console.warn("Smithton rainfall history:",error);}
     var fileRainfall=bom;
+    // Show hosted measured totals immediately while the direct BOM check runs.
+    if(!box.rainfallRendered&&bom&&bom.station==="091292"&&bom.daily){
+      if(!rainfallProblem(bom,false))paintRainfall(bom,rainfallProblem(bom,true),initialForecast);
+      else paintAvailable(bom,initialForecast);
+    }
     if(window.TOCSmithtonRainfall)bom=await window.TOCSmithtonRainfall.refreshLive(bom);
     if(refreshId!==box.rainfallRefreshId)return;
     if(bom&&bom.station==="091292"&&bom.daily&&/^\d{4}-\d{2}-\d{2}$/.test(bom.latest_date||"")){
       var knownHistory=savedWeather.history;
       if(!knownHistory||bom.latest_date>=knownHistory.latest_date)rememberWeather("history",bom);
     }
-    var pendingReason=rainfallProblem(bom,true)||(historyFromCache&&bom.live_refresh_error?"Waiting for updated BOM readings":null);
+    var pendingReason=rainfallProblem(bom,true);
     if(!pendingReason&&savedWeather.rainfall&&!rainfallProblem(savedWeather.rainfall,false)&&Date.parse(savedWeather.rainfall.live.observed_at)>Date.parse(bom.live.observed_at)){
       bom=savedWeather.rainfall;pendingReason=rainfallProblem(bom,true);
     }
@@ -913,6 +952,8 @@ async function weather(){
       previous7Total=NaN;previous3Total=NaN;previous24Total=NaN;render();
     }
     rememberWeather("rainfall",bom);
+    // Rainfall must not wait for a slow or unavailable forecast request.
+    paintRainfall(bom,pendingReason,initialForecast);
     var data=await forecastRequest;
     if(refreshId!==box.rainfallRefreshId)return;
     paintRainfall(bom,pendingReason,data);
@@ -921,6 +962,7 @@ async function weather(){
     if(refreshId!==box.rainfallRefreshId)return;
     previous7Total=NaN;previous3Total=NaN;previous24Total=NaN;
     render();
+    paintAvailable(bom,initialForecast);
     var forecastData=await forecastRequest;
     if(refreshId!==box.rainfallRefreshId)return;
     paintAvailable(bom,forecastData);
@@ -1095,10 +1137,10 @@ function init(){
   el("baySelect").addEventListener("change",function(){setTimeout(function(){riverFlow();weather();loadMeatTests();},50);});
   el("notifyBtn").addEventListener("click",async function(){if(state.alertEnabled){state.alertEnabled=false;try{localStorage.setItem("toc-smithton-alert-enabled","false");}catch(e){}updateNotifyButton();status("ALERTS OFF — this device will not receive environmental notifications.",true);return;}if(!("Notification" in window)){status("ALERTS NOT SUPPORTED",false);return;}try{var p=Notification.permission==="default"?await Notification.requestPermission():Notification.permission;if(p!=="granted"){status("ALERTS BLOCKED — allow notifications in Chrome settings",false);return;}state.alertEnabled=true;try{localStorage.setItem("toc-smithton-alert-enabled","true");}catch(e){}updateNotifyButton();var reg=await navigator.serviceWorker.ready;await reg.showNotification("TOC Smithton Control",{body:"Environmental alerts are enabled on this device. This setting stays on until you turn it off.",tag:"toc-test"});status("ALERTS ON ✓ — this setting stays on until you turn it off.",true);}catch(e){status("ALERT SETUP FAILED",false);}});
 }
-load();render();updateNreVerificationDisplay();init();updateNotifyButton();status("APP READY ✓",true);updateMeatCompliance();loadNreAuto();loadBays();loadCentral();weather();riverFlow();loadMeatTests();setInterval(loadCentral,30000);setInterval(weather,300000);setInterval(riverFlow,60000);setInterval(loadMeatTests,10000);setInterval(loadNreAuto,60000);
+load();render();updateNreVerificationDisplay();init();updateNotifyButton();status("APP READY ✓",true);updateMeatCompliance();loadNreAuto();loadBays();loadCentral();weather();riverFlow();loadMeatTests();setInterval(loadCentral,30000);setInterval(weather,60000);setInterval(riverFlow,60000);setInterval(loadMeatTests,10000);setInterval(loadNreAuto,60000);
 setInterval(function(){updateNreVerificationDisplay();updateBayBanner();},10000);
-document.addEventListener("visibilitychange",function(){if(!document.hidden){updateNreVerificationDisplay();updateBayBanner();loadNreAuto();riverFlow();}});
-window.addEventListener("online",function(){loadNreAuto();riverFlow();});
+document.addEventListener("visibilitychange",function(){if(!document.hidden){updateNreVerificationDisplay();updateBayBanner();loadNreAuto();riverFlow();weather();}});
+window.addEventListener("online",function(){loadNreAuto();riverFlow();weather();});
 })();
 </script>
 <script>
