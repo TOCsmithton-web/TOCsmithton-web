@@ -5,15 +5,15 @@
   "status": "OPEN",
   "statusLabel": "OPEN",
   "conditional": false,
-  "classificationNotice": "2026/083",
+  "classificationNotice": "2026/084",
   "effectiveFrom": "0915hrs 10/12/2026",
   "details": "Duck Bay Harvest Area is OPEN for the taking of all regulated fish from 0915hrs 10/12/2026.",
-  "checkedAt": "2026-12-23T22:16:31.575729Z",
-  "noticeEffectiveFrom": "0754hrs 23 December 2026",
+  "checkedAt": "2026-12-24T02:45:05.706919Z",
+  "noticeEffectiveFrom": "1257hrs 24 December 2026",
   "sourcePageUrl": "https://nre.tas.gov.au/aquaculture/shellmap/growing-and-harvest-areas",
   "cacheBypass": true,
-  "documentSha256": "3647ebeba0d5d50787b573141664098e5972fb470286d6b63d23794f6960fa18",
+  "documentSha256": "58f7a66dc42ecfb135320744592e3fa3ff9a5f151548e11eaeed63c36cdf914d",
   "documentArchiveUrl": "https://raw.githubusercontent.com/TOCsmithton-web/TOCsmithton-web/main/nre-current-classification.pdf",
-  "documentLastModified": "Tue, 22 Dec 2026 23:18:14 GMT",
-  "documentEtag": "\"{E57010BC-9311-4A8F-BE7F-FAB314EEDDE5},1395\""
+  "documentLastModified": "Thu, 24 Dec 2026 02:10:16 GMT",
+  "documentEtag": "\"{E57010BC-9311-4A8F-BE7F-FAB314EEDDE5},1397\""
 }
